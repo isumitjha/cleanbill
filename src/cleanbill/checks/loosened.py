@@ -144,6 +144,7 @@ SETTINGS = {
     "policy.command": (SHRINK, "policy-weakened", "Test command removed: {}", "command"),
     "policy.ignore": (GROW, "policy-weakened", "Paths left out of a check: {}", "ignore"),
     "policy.max": (LOWER, "policy-weakened", "Size threshold raised: {}", "max_"),
+    "policy.severity": (LOWER, "policy-weakened", "Check made less strict: {}", "severity"),
 }
 PARSE_ERRORS = (ValueError, tomllib.TOMLDecodeError, configparser.Error)
 # Where each Python tool looks for its settings, first match wins. A file added in front of the
@@ -450,6 +451,10 @@ def policy(text: str, name: str) -> Settings:
             for pattern in checks[check]["ignore"]
         },
     }
+    for check, settings in checks.items():
+        severity = settings["severity"]
+        rank = float(cleanbill_config.SEVERITIES.index(severity))
+        found[f"policy.severity {check}"] = (rank, severity)
     # A higher size threshold is looser: compare the negated number, which must not go down.
     for key in ("max_files", "max_lines"):
         found[f"policy.max shape.{key}"] = (-float(checks["shape"][key]), str(checks["shape"][key]))

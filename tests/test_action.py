@@ -109,6 +109,47 @@ def test_the_check_step_on_a_pull_request(repo, tmp_path):
     assert check(report, "loosened")["evidence"][0]["rule"] == "ignored-exit-code"
     assert check(report, "hidden")["why"] == "Hidden tests failed (3 passed, 1 failed)."
     assert Path(outputs["markdown"]).read_text().startswith("## cleanbill: fail")
+    assert outputs["written"] == "true"
+
+
+def test_a_blocking_report_fails_the_step_and_is_still_written(repo, tmp_path):
+    repo.commit(
+        {".github/cleanbill.toml": '[checks.shape]\nseverity = "strict"\nmax_files = 1\n'}, "Config"
+    )
+    repo.branch("pr")
+    repo.commit({"a.py": "1\n", "b.py": "2\n"}, "Two files")
+    env = {
+        "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_ACTION_PATH": str(ROOT),
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+        "RUNNER_TEMP": str(tmp_path / "runner"),
+        "CLEANBILL_PYTHON": sys.executable,
+        "CLEANBILL_BASE": "main",
+        "CLEANBILL_HEAD": "HEAD",
+        "CLEANBILL_CONFIG": ".github/cleanbill.toml",
+        "CLEANBILL_OFFLINE": "true",
+    }
+    result = subprocess.run(
+        ["bash", "-e", "-c", scripts()["check"]],
+        cwd=repo.path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1, result.stderr
+    outputs = dict(line.split("=", 1) for line in (tmp_path / "output").read_text().splitlines())
+    assert (outputs["blocked"], outputs["written"]) == ("1", "true")
+
+
+def test_the_comment_and_upload_still_run_when_a_required_check_blocks():
+    for marker in ("- id: comment", "- if: ${{ !cancelled() && steps.check.outputs.written"):
+        start = ACTION.index(marker)
+        condition = ACTION[start : ACTION.index("\n", ACTION.index("if:", start))]
+        assert "!cancelled() && steps.check.outputs.written == 'true'" in condition
 
 
 def test_the_check_step_needs_a_base_outside_pull_requests(tmp_path):
@@ -128,3 +169,33 @@ def test_the_check_step_needs_a_base_outside_pull_requests(tmp_path):
     )
     assert result.returncode == 2
     assert "set the base and head inputs" in result.stdout
+
+
+def test_a_report_left_by_an_earlier_run_is_never_posted(repo, tmp_path):
+    stale = tmp_path / "runner" / "cleanbill"
+    stale.mkdir(parents=True)
+    for name in ("report.json", "report.md", "report.sarif"):
+        (stale / name).write_text("from an earlier run")
+    env = {
+        "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_ACTION_PATH": str(ROOT),
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+        "RUNNER_TEMP": str(tmp_path / "runner"),
+        "CLEANBILL_PYTHON": sys.executable,
+        "CLEANBILL_BASE": "no-such-branch",
+        "CLEANBILL_HEAD": "HEAD",
+        "CLEANBILL_CONFIG": ".github/cleanbill.toml",
+    }
+    result = subprocess.run(
+        ["bash", "-e", "-c", scripts()["check"]],
+        cwd=repo.path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert not list(stale.iterdir())
+    assert "written=true" not in (tmp_path / "output").read_text()

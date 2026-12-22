@@ -6,6 +6,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- A `severity` for each check: `advisory` (the default) is only reported, `required` fails the step when the check fails or does not run, and `strict` also when it warns. The report, its JSON (`blocked`, and `severity` per check) and the action's `blocked` output say what blocked the change; the comment and the artifact are still posted. A required check cannot be turned off, and lowering a severity in the change is a loosened check.
 - A hidden tests check for acceptance tests sealed with holdout: `--holdout-result` with `--holdout-passed`, `--holdout-failed` and `--holdout-skipped` (the action's `holdout-*` inputs) report holdout's result. It fails when the change adds or edits a `holdout.json` or `holdout.age`, and does not run when the base has sealed tests and no result was given.
 
 ## [0.1.0]

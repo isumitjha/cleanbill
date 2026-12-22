@@ -77,6 +77,9 @@ outputs:
   result:
     description: pass, warn, fail or incomplete (a check did not run)
     value: ${{ steps.check.outputs.result }}
+  blocked:
+    description: Number of required checks that stop the change
+    value: ${{ steps.check.outputs.blocked }}
   json:
     description: Path of the JSON report
     value: ${{ steps.check.outputs.json }}
@@ -184,12 +187,20 @@ runs:
             options+=("--holdout-$name=${!variable}")
           fi
         done
-        exec "$CLEANBILL_PYTHON" -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from cleanbill.cli import main; sys.exit(main())' \
+        rm -f "$out/report.json" "$out/report.md" "$out/report.sarif"
+        status=0
+        "$CLEANBILL_PYTHON" -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from cleanbill.cli import main; sys.exit(main())' \
           "$GITHUB_ACTION_PATH/src" check --github "--base=$base" "--head=$head" \
           "--config=$CLEANBILL_CONFIG" "--json=$out/report.json" "--markdown=$out/report.md" \
-          "--sarif=$out/report.sarif" "${options[@]}"
+          "--sarif=$out/report.sarif" "${options[@]}" || status=$?
+        # Exit status 1 means a required check stopped the change: the report is still there to
+        # post and upload.
+        if [[ -f $out/report.json ]]; then
+          echo "written=true" >> "$GITHUB_OUTPUT"
+        fi
+        exit "$status"
     - id: comment
-      if: inputs.dashboard == '' && inputs.comment == 'true' && github.event_name == 'pull_request'
+      if: ${{ !cancelled() && steps.check.outputs.written == 'true' && inputs.comment == 'true' && github.event_name == 'pull_request' }}
       shell: bash
       env:
         CLEANBILL_PYTHON: ${{ steps.python.outputs.path }}
@@ -198,7 +209,7 @@ runs:
       run: |
         exec "$CLEANBILL_PYTHON" -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from cleanbill.cli import main; sys.exit(main())' \
           "$GITHUB_ACTION_PATH/src" comment --github "$CLEANBILL_MARKDOWN"
-    - if: inputs.dashboard == '' && inputs.upload == 'true'
+    - if: ${{ !cancelled() && steps.check.outputs.written == 'true' && inputs.upload == 'true' }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ inputs.artifact-name }}

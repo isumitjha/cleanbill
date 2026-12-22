@@ -49,6 +49,8 @@ def text(report: Report) -> str:
             place = where(item) or item.resource or item.commit[:12]
             lines.append(display(f"      {item.level:<4}  {place}  {item.text.render()}".rstrip()))
     lines += ["", f"Result: {report.result} ({tally(report)})"]
+    if report.blocked:
+        lines.append(f"Blocked by required checks: {blockers(report)}")
     return "\n".join(lines) + "\n"
 
 
@@ -70,6 +72,10 @@ def prose(text: Text) -> str:
     return template.format(*map(code, text.names))
 
 
+def blockers(report: Report) -> str:
+    return ", ".join(f"{check.title} ({check.status.value})" for check in report.blocked)
+
+
 def markdown(report: Report) -> str:
     author = report.author
     who = f"Author {code(author.login)}" if author.login else "Author"
@@ -80,15 +86,18 @@ def markdown(report: Report) -> str:
         f"{tally(report).capitalize()}. {who}. Base {code(report.base[:12])}, "
         + f"head {code(report.head[:12])}.",
         "",
-        "| Check | Result | Why |",
-        "| --- | --- | --- |",
     ]
+    if report.blocked:
+        lines += [f"**Blocked** by required checks: {blockers(report)}.", ""]
+    lines += ["| Check | Result | Why |", "| --- | --- | --- |"]
     for check in ordered(report.checks):
         status = (
             f"**{check.status.value}**"
             if check.status in (Status.FAIL, Status.NOT_RUN)
             else check.status.value
         )
+        if check.severity != "advisory":
+            status += f" ({check.severity})"
         lines.append(f"| {check.title} | {status} | {prose(check.why)} |")
     for check in ordered(report.checks):
         if not check.evidence:
@@ -138,12 +147,14 @@ def as_json(report: Report) -> dict[str, Any]:
             "reason": author.reason.render(),
         },
         "result": report.result,
+        "blocked": [check.id for check in report.blocked],
         "counts": report.counts,
         "checks": [
             {
                 "id": check.id,
                 "title": check.title,
                 "status": check.status.value,
+                "severity": check.severity,
                 "why": check.why.render(),
                 "evidence": [evidence_json(item) for item in check.evidence],
                 **({"metrics": check.metrics} if check.metrics else {}),

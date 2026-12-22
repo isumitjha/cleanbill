@@ -96,6 +96,12 @@ def load_config(repo: Path, base: str, path: str) -> Config:
 
 
 def run_check(name: str, runner: Callable[[Context], CheckResult], ctx: Context) -> CheckResult:
+    result = run_one(name, runner, ctx)
+    result.severity = ctx.config.checks[name]["severity"]
+    return result
+
+
+def run_one(name: str, runner: Callable[[Context], CheckResult], ctx: Context) -> CheckResult:
     if not ctx.config.checks[name]["enabled"]:
         return CheckResult(name, Status.SKIPPED, Text("Turned off in the config."))
     try:
@@ -170,6 +176,10 @@ def check(args: argparse.Namespace) -> int:
     print()
     with verbatim(args.github, sys.stdout):
         print(render.text(report), end="", flush=True)
+    if report.blocked:
+        checks = ", ".join(f"{check.title} ({check.status.value})" for check in report.blocked)
+        print(f"cleanbill: blocked by required checks: {checks}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -199,7 +209,7 @@ def github(report: Report) -> None:
     if output := os.environ.get("GITHUB_OUTPUT"):
         counts = report.counts
         with open(output, "a", encoding="utf-8") as file:
-            file.write(f"result={report.result}\n")
+            file.write(f"result={report.result}\nblocked={len(report.blocked)}\n")
             file.writelines(f"{s.value.replace(' ', '-')}={counts[s.value]}\n" for s in Status)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as file:
@@ -303,7 +313,8 @@ def main(argv: list[str] | None = None) -> int:
         prog="cleanbill",
         description="One trust report on a pull request: tests that fail first, clobbered code, "
         "loosened checks, provenance, destructive plans and size.",
-        epilog="Exit status: 0 when the report was written, whatever it found; 2 on errors.",
+        epilog="Exit status: 0 when the report was written and no required check stops the change; "
+        "1 when one does, after writing the report; 2 on errors.",
     )
     parser.add_argument("--version", action="version", version=package_version())
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")

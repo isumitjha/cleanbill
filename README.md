@@ -82,7 +82,7 @@ Replace `<commit-sha>` with the full commit SHA of the release you reviewed, as 
 - On `pull_request`, it checks the merge commit that `actions/checkout` checks out against its first parent: exactly what merging would do to the base branch. On `merge_group` it checks the group against the group's base. For other events, set `base` and `head`.
 - `fetch-depth: 0` gives it the history it needs to find the branch point. With a shallow clone it fetches the rest itself, which for a private repository needs the checkout's credentials.
 - The action runs its script with Python 3.13 or later from `PATH` or the runner's tool cache, which has it on GitHub-hosted runners. It installs nothing and changes nothing in the job's environment. The setup-uv step is there for the test command only.
-- In version 0.1 the report never fails the job: the step fails only when cleanbill itself cannot run, such as with an invalid config. The `result` output says what the report found, for later steps.
+- By default the report never fails the job: the step fails only when cleanbill itself cannot run, such as with an invalid config. Mark checks as [required](#required-checks) to make it a gate.
 
 ### Inputs
 
@@ -105,10 +105,39 @@ Replace `<commit-sha>` with the full commit SHA of the release you reviewed, as 
 | Output | Meaning |
 | ------ | ------- |
 | `result` | `pass`, `warn`, `fail` or `incomplete` |
+| `blocked` | Number of required checks that stop the change |
 | `json`, `markdown`, `sarif` | Paths of the report in each format |
 | `dashboard` | Path of the dashboard, in dashboard mode |
 
 The step also writes the Markdown report to the job summary, and annotates files with the failures and warnings in them, up to 10 of each, as many as GitHub shows for a step.
+
+### Required checks
+
+Each check has a severity in the config:
+
+| Severity | The step fails when the check |
+| -------- | ----------------------------- |
+| `advisory` (default) | never: it is only reported |
+| `required` | fails or does not run |
+| `strict` | fails, does not run, or warns |
+
+```toml
+[checks.tests]
+command = "uv run --frozen pytest -q"
+severity = "required"
+
+[checks.loosened]
+severity = "strict"
+
+[checks.clobber]
+severity = "required"
+```
+
+A check that did not run blocks like a failure, so a required check cannot pass by not running. A skipped one does not block: a required plan check without a plan has nothing to stop. A required check cannot be turned off; the config is an error instead. The report is written, commented and uploaded before the step fails, and lists what blocked it. Make the job a required status check in the branch's protection rules, and the blocking checks hold the merge.
+
+Lowering a check's severity in the config is itself a loosened check, and the severities in force are always the base branch's.
+
+**The gate only holds when the workflow files are protected.** On `pull_request` the workflow comes from the pull request, so a pull request can give the cleanbill step a `config` that does not exist, which makes every check advisory, or delete the step, and the job passes. cleanbill reports a change to its own step as a failing loosened check, but it cannot stop a change to the workflow it runs in: [protect the workflow](#protecting-the-workflow) with code owners or a required workflow.
 
 ### Pull request comment
 
@@ -276,7 +305,7 @@ trailers = ["Agent-Run", "Co-authored-by: *agent*"]  # a trailer key, or key and
 branches = ["agent/"]         # branch name prefixes
 ```
 
-Each check also takes `enabled = false`, and so does `[checks.hidden]`, which has no other settings. The tests check needs `command`; without it, changed tests are reported as not run.
+Each check also takes `enabled = false` and a [`severity`](#required-checks), and so does `[checks.hidden]`, which has no other settings. The tests check needs `command`; without it, changed tests are reported as not run.
 
 ### Agents and people
 
@@ -299,7 +328,7 @@ The settings files a change touches are read on both sides and compared, workflo
 | `excluded-paths` | Paths excluded from Ruff or left out of coverage |
 | `type-check-relaxed` | mypy strictness turned off, or `ignore_errors`, `ignore_missing_imports` and `allow_*` turned on; Pyright's `typeCheckingMode` lowered; ty rules set to `ignore` or `warn`; TypeScript's `strict` family turned off |
 | `coverage-lowered` | coverage.py's `fail_under`, `--cov-fail-under`, Jest and Vitest thresholds or codecov's `target` lowered or removed; codecov's `threshold` raised or `informational: true` added |
-| `policy-weakened` | In cleanbill's own config: a check turned off, the test command removed, paths left out, a size threshold raised |
+| `policy-weakened` | In cleanbill's own config: a check turned off or made less strict, the test command removed, paths left out, a size threshold raised |
 | `skip-added` | A skip or expected-failure marker added to a test file, also `@mark.skip` after `from pytest import mark` |
 | `assertion-removed` | An assertion removed or edited in a test file (a warning: an edited expected value counts too) |
 | `inline-suppression` | `# noqa`, `# type: ignore`, `eslint-disable`, `@ts-ignore`, `# pragma: no cover` and the like added to code (a warning) |
@@ -315,7 +344,7 @@ A settings file the change adds is compared with the file whose settings it take
 1. It resolves the base and head, and their merge base. The change is everything from the merge base to the head.
 2. It reads the config from the base commit, and works out whether the author is an agent.
 3. It runs the checks that only read the repository: size, loosened checks, clobbered code, provenance, the plan and hidden tests. Then the tests, which run the change's own code, in temporary git worktrees of the head and the merge base.
-4. It writes the report in each format asked for; in GitHub mode also the job summary, the step's outputs and annotations.
+4. It writes the report in each format asked for; in GitHub mode also the job summary, the step's outputs and annotations. Then it exits with 1 if a required check stops the change.
 
 A check that crashes is reported as not run, with its error in the log, and the other checks still run.
 
@@ -334,7 +363,7 @@ The four tools it builds on are published on their own, under the same licence. 
 
 ## Limits
 
-- It reports. In version 0.1 it never blocks a merge by itself.
+- It blocks a merge only through checks you mark as required, and only when its job is a required status check.
 - Each check has the limits of the tool it builds on: see the Limits of [fails-first](https://github.com/isumitjha/fails-first#limits) and [clobbercheck](https://github.com/isumitjha/clobbercheck#limits), and what [trustgate](https://github.com/isumitjha/trustgate#what-is-checked) and [planguard](https://github.com/isumitjha/planguard#limits) check.
 - Loosened checks read the settings in the files a change touches. A setting inherited through `extends` from another file, a tool configured in code, or a CI system other than GitHub Actions is not seen. Workflow rules read lines, not YAML, so a step written across lines in an unusual way can be missed.
 - Size is measured, not judged: a large generated change warns like a large hand-written one.
@@ -354,7 +383,8 @@ It compares commits, so commit the change first. `--plan-json`, `--holdout-resul
 
 | Exit code | Meaning |
 | --------- | ------- |
-| 0 | The report was written, whatever it found |
+| 0 | The report was written, and no required check stops the change |
+| 1 | The report was written, and a required check failed or did not run, or a strict one warned |
 | 2 | It could not run: invalid options or config, not a git repository, a base or head that is not a commit, or no common history |
 
 ## Development
@@ -369,7 +399,6 @@ Tests build throwaway repositories with the real `git`, isolated from your git c
 
 ## Roadmap
 
-- A required-check mode: choose per check whether it blocks merging, and fail when a required check did not run
 - Run in GitLab CI merge request pipelines
 
 ## License

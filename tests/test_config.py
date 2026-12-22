@@ -10,7 +10,12 @@ from cleanbill.config import ConfigError, parse
 def test_defaults():
     config = parse("", "test")
     assert config.checks["tests"]["command"] == ""
-    assert config.checks["shape"] == {"enabled": True, "max_files": 50, "max_lines": 1000}
+    assert config.checks["shape"] == {
+        "enabled": True,
+        "max_files": 50,
+        "max_lines": 1000,
+        "severity": "advisory",
+    }
     assert config.checks["tests"]["runner"] == "auto"
     assert not config.agents.any
 
