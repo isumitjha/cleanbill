@@ -1,0 +1,194 @@
+name: cleanbill
+description: One trust report on every pull request, with evidence for each check
+branding:
+  icon: check-circle
+  color: green
+
+inputs:
+  base:
+    description: >-
+      Commit the change is for. Default: on pull_request, the first parent of the merge commit
+      that actions/checkout checks out, which is the current base; on merge_group, the group's
+      base.
+    required: false
+    default: ""
+  head:
+    description: The change. Default on pull_request and merge_group is the checked-out commit.
+    required: false
+    default: ""
+  config:
+    description: The config, read from the base commit.
+    required: false
+    default: .github/cleanbill.toml
+  plan-json:
+    description: >-
+      A Terraform or OpenTofu plan saved from `show -json`, for the destructive plan check.
+      Without it, that check is skipped.
+    required: false
+    default: ""
+  offline:
+    description: "`true` asks no package registry; the provenance check then does not run when a lockfile changed."
+    required: false
+    default: "false"
+  comment:
+    description: >-
+      On pull_request, `true` posts the report as a comment on the pull request, or updates the
+      one posted before. Needs `pull-requests: write`.
+    required: false
+    default: "false"
+  token:
+    description: Token for the comment; only the comment step gets it.
+    required: false
+    default: ${{ github.token }}
+  upload:
+    description: "`true` uploads the JSON report as an artifact, for the dashboard."
+    required: false
+    default: "false"
+  artifact-name:
+    description: Name of the uploaded artifact.
+    required: false
+    default: cleanbill-result
+  dashboard:
+    description: >-
+      A folder of JSON reports. When given, the action builds the dashboard from them and
+      uploads it as the artifact cleanbill-dashboard, instead of checking a change.
+    required: false
+    default: ""
+
+outputs:
+  result:
+    description: pass, warn, fail or incomplete (a check did not run)
+    value: ${{ steps.check.outputs.result }}
+  json:
+    description: Path of the JSON report
+    value: ${{ steps.check.outputs.json }}
+  markdown:
+    description: Path of the Markdown report
+    value: ${{ steps.check.outputs.markdown }}
+  sarif:
+    description: Path of the SARIF file
+    value: ${{ steps.check.outputs.sarif }}
+  dashboard:
+    description: Path of the dashboard
+    value: ${{ steps.dashboard.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - id: python
+      shell: bash
+      run: |
+        if [[ $GITHUB_EVENT_NAME == pull_request_target ]]; then
+          echo "::error title=cleanbill::refusing to run on pull_request_target, where the pull request's code would run with the repository's secrets and a token that can write; use pull_request"
+          exit 1
+        fi
+        # cleanbill needs Python 3.13 or later: from PATH, or from the runner's tool cache, which
+        # has it on GitHub-hosted runners. It only runs the script with it, and changes nothing in
+        # the job's environment.
+        candidates=()
+        for name in python3 python3.15 python3.14 python3.13; do
+          if found=$(command -v "$name"); then
+            candidates+=("$found")
+          fi
+        done
+        candidates+=("${RUNNER_TOOL_CACHE:-}"/Python/3.*/*/bin/python3)
+        for found in "${candidates[@]}"; do
+          if [[ $found == /* && -x $found ]] && "$found" -I -c 'import sys; sys.exit(sys.version_info < (3, 13))'; then
+            echo "path=$found" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+        done
+        echo "::error title=cleanbill::found no Python 3.13 or later on PATH or in the runner's tool cache"
+        exit 1
+    - id: check
+      if: inputs.dashboard == ''
+      shell: bash
+      # Inputs reach the script only as environment variables, never as text in it.
+      env:
+        CLEANBILL_PYTHON: ${{ steps.python.outputs.path }}
+        CLEANBILL_BASE: ${{ inputs.base }}
+        CLEANBILL_HEAD: ${{ inputs.head }}
+        CLEANBILL_CONFIG: ${{ inputs.config }}
+        CLEANBILL_PLAN_JSON: ${{ inputs.plan-json }}
+        CLEANBILL_OFFLINE: ${{ inputs.offline }}
+        CLEANBILL_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+      run: |
+        case $GITHUB_EVENT_NAME in
+          pull_request)
+            # GITHUB_SHA is the pull request merged into the current base, its first parent.
+            base=${CLEANBILL_BASE:-$GITHUB_SHA^1}
+            head=${CLEANBILL_HEAD:-$GITHUB_SHA}
+            ;;
+          merge_group)
+            base=${CLEANBILL_BASE:-$CLEANBILL_GROUP_BASE}
+            head=${CLEANBILL_HEAD:-$GITHUB_SHA}
+            ;;
+          *)
+            base=$CLEANBILL_BASE
+            head=$CLEANBILL_HEAD
+            ;;
+        esac
+        if [[ -z $base || -z $head ]]; then
+          echo "::error title=cleanbill::set the base and head inputs: they have defaults only on pull_request and merge_group events"
+          exit 2
+        fi
+        # Blame and the merge base need the history: fetch all of the checked-out commit's.
+        if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
+          echo "The clone is shallow: fetching the rest of the history of $(git rev-parse HEAD)"
+          if ! git fetch --quiet --no-tags --unshallow origin "$(git rev-parse HEAD)"; then
+            echo "::error title=cleanbill::could not fetch the history; set fetch-depth: 0 on actions/checkout"
+            exit 2
+          fi
+        fi
+        out="${RUNNER_TEMP:?}/cleanbill"
+        mkdir -p "$out"
+        {
+          echo "json=$out/report.json"
+          echo "markdown=$out/report.md"
+          echo "sarif=$out/report.sarif"
+        } >> "$GITHUB_OUTPUT"
+        options=()
+        if [[ -n $CLEANBILL_PLAN_JSON ]]; then
+          options+=("--plan-json=$CLEANBILL_PLAN_JSON")
+        fi
+        if [[ $CLEANBILL_OFFLINE == true ]]; then
+          options+=(--offline)
+        fi
+        exec "$CLEANBILL_PYTHON" -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from cleanbill.cli import main; sys.exit(main())' \
+          "$GITHUB_ACTION_PATH/src" check --github "--base=$base" "--head=$head" \
+          "--config=$CLEANBILL_CONFIG" "--json=$out/report.json" "--markdown=$out/report.md" \
+          "--sarif=$out/report.sarif" "${options[@]}"
+    - id: comment
+      if: inputs.dashboard == '' && inputs.comment == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        CLEANBILL_PYTHON: ${{ steps.python.outputs.path }}
+        CLEANBILL_MARKDOWN: ${{ steps.check.outputs.markdown }}
+        GITHUB_TOKEN: ${{ inputs.token }}
+      run: |
+        exec "$CLEANBILL_PYTHON" -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from cleanbill.cli import main; sys.exit(main())' \
+          "$GITHUB_ACTION_PATH/src" comment --github "$CLEANBILL_MARKDOWN"
+    - if: inputs.dashboard == '' && inputs.upload == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ steps.check.outputs.json }}
+        if-no-files-found: error
+    - id: dashboard
+      if: inputs.dashboard != ''
+      shell: bash
+      env:
+        CLEANBILL_PYTHON: ${{ steps.python.outputs.path }}
+        CLEANBILL_RESULTS: ${{ inputs.dashboard }}
+      run: |
+        out="${RUNNER_TEMP:?}/cleanbill"
+        mkdir -p "$out"
+        echo "path=$out/dashboard.html" >> "$GITHUB_OUTPUT"
+        exec "$CLEANBILL_PYTHON" -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from cleanbill.cli import main; sys.exit(main())' \
+          "$GITHUB_ACTION_PATH/src" report "--out=$out/dashboard.html" -- "$CLEANBILL_RESULTS"
+    - if: inputs.dashboard != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: cleanbill-dashboard
+        path: ${{ steps.dashboard.outputs.path }}
+        if-no-files-found: error
