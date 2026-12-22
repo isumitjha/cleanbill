@@ -20,7 +20,7 @@ from types import FrameType
 from typing import TextIO
 
 from . import agents, dashboard, git, render
-from .checks import clobber, loosened, plan, provenance, shape, tests
+from .checks import clobber, hidden, loosened, plan, provenance, shape, tests
 from .config import PATH, Config, ConfigError, defaults, parse
 from .model import CheckResult, Context, Report, Status, Text, display
 
@@ -32,6 +32,7 @@ RUNNERS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("clobber", clobber.run),
     ("provenance", provenance.run),
     ("plan", plan.run),
+    ("hidden", hidden.run),
     ("tests", tests.run),
 ]
 MARKER = "<!-- cleanbill -->"  # starts the comment, so that later runs find and update it
@@ -127,6 +128,10 @@ def check(args: argparse.Namespace) -> int:
     found = agents.trailers(repo, merge_base, head) if config.agents.trailers else []
     author = agents.classify(config.agents, login, branch, found)
     plan_json = Path(args.plan_json).resolve() if args.plan_json else None
+    holdout = {"result": args.holdout_result} if args.holdout_result else {}
+    for kind in ("passed", "failed", "skipped"):
+        if (count := getattr(args, f"holdout_{kind}")) is not None:
+            holdout[kind] = str(count)
     ctx = Context(
         repo,
         base,
@@ -137,6 +142,7 @@ def check(args: argparse.Namespace) -> int:
         plan_json,
         args.offline,
         args.github,
+        holdout,
     )
     print(
         display(f"cleanbill: base {base[:12]}, head {head[:12]}, merge base {merge_base[:12]}"),
@@ -282,6 +288,12 @@ def report_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def count(text: str) -> int:
+    if not text.isdigit():
+        raise argparse.ArgumentTypeError(f"expected a whole number, got {text!r}")
+    return int(text)
+
+
 def stop(signum: int, _frame: FrameType | None) -> None:
     raise SystemExit(128 + signum)  # so that the tests' worktrees are removed on a cancelled job
 
@@ -316,6 +328,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="ask no registry; the provenance check does not run when a lockfile changed",
     )
+    checker.add_argument(
+        "--holdout-result",
+        choices=("passed", "failed", "error"),
+        help="the result output of holdout's action, for the hidden tests check",
+    )
+    for kind in ("passed", "failed", "skipped"):
+        checker.add_argument(
+            f"--holdout-{kind}",
+            type=count,
+            metavar="N",
+            help=f"holdout's {kind} output: how many hidden tests {kind}",
+        )
     checker.add_argument(
         "--author",
         default="",

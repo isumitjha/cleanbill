@@ -48,7 +48,7 @@ def test_check_writes_every_format_and_exits_0_even_when_a_check_fails(repo, tmp
     )
     out = capsys.readouterr().out
     assert "  fail     Loosened checks" in out
-    assert out.rstrip().endswith("Result: fail (1 fail, 4 pass, 1 skipped)")
+    assert out.rstrip().endswith("Result: fail (1 fail, 4 pass, 2 skipped)")
 
 
 def test_a_base_that_is_not_a_commit_is_an_error(repo, capsys):
@@ -98,7 +98,7 @@ def test_github_mode(repo, github, tmp_path, capsys):
     assert report["author"]["kind"] == "agent"
     assert report["author"]["branch"] == "agent/fix"
     outputs = github["output"].read_text().splitlines()
-    assert outputs == ["result=fail", "pass=4", "warn=0", "fail=1", "not-run=0", "skipped=1"]
+    assert outputs == ["result=fail", "pass=4", "warn=0", "fail=1", "not-run=0", "skipped=2"]
     assert github["summary"].read_text().startswith("## cleanbill: fail")
     out = capsys.readouterr().out
     annotation = next(line for line in out.splitlines() if line.startswith("::error "))

@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 from .model import FORMAT, CheckResult, Evidence, Report, Status, Text, display
 
-ORDER = ("tests", "clobber", "loosened", "provenance", "plan", "shape")
+ORDER = ("tests", "hidden", "clobber", "loosened", "provenance", "plan", "shape")
 MAX_NAME = 200  # characters of a name in Markdown
 MAX_ROWS = 20  # evidence per check in Markdown
 LEVELS = {"fail": "error", "warn": "warning", "note": "note"}

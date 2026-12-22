@@ -26,6 +26,24 @@ inputs:
       Without it, that check is skipped.
     required: false
     default: ""
+  holdout-result:
+    description: >-
+      The result output of holdout's action, for the hidden tests check. Without it, that check
+      does not run when the base has sealed tests.
+    required: false
+    default: ""
+  holdout-passed:
+    description: holdout's passed output.
+    required: false
+    default: ""
+  holdout-failed:
+    description: holdout's failed output.
+    required: false
+    default: ""
+  holdout-skipped:
+    description: holdout's skipped output.
+    required: false
+    default: ""
   offline:
     description: "`true` asks no package registry; the provenance check then does not run when a lockfile changed."
     required: false
@@ -111,6 +129,10 @@ runs:
         CLEANBILL_CONFIG: ${{ inputs.config }}
         CLEANBILL_PLAN_JSON: ${{ inputs.plan-json }}
         CLEANBILL_OFFLINE: ${{ inputs.offline }}
+        CLEANBILL_HOLDOUT_RESULT: ${{ inputs.holdout-result }}
+        CLEANBILL_HOLDOUT_PASSED: ${{ inputs.holdout-passed }}
+        CLEANBILL_HOLDOUT_FAILED: ${{ inputs.holdout-failed }}
+        CLEANBILL_HOLDOUT_SKIPPED: ${{ inputs.holdout-skipped }}
         CLEANBILL_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
       run: |
         case $GITHUB_EVENT_NAME in
@@ -154,6 +176,14 @@ runs:
         if [[ $CLEANBILL_OFFLINE == true ]]; then
           options+=(--offline)
         fi
+        # holdout leaves its counts empty for runners that report none.
+        for pair in result:CLEANBILL_HOLDOUT_RESULT passed:CLEANBILL_HOLDOUT_PASSED \
+          failed:CLEANBILL_HOLDOUT_FAILED skipped:CLEANBILL_HOLDOUT_SKIPPED; do
+          name=${pair%%:*} variable=${pair#*:}
+          if [[ -n ${!variable} ]]; then
+            options+=("--holdout-$name=${!variable}")
+          fi
+        done
         exec "$CLEANBILL_PYTHON" -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from cleanbill.cli import main; sys.exit(main())' \
           "$GITHUB_ACTION_PATH/src" check --github "--base=$base" "--head=$head" \
           "--config=$CLEANBILL_CONFIG" "--json=$out/report.json" "--markdown=$out/report.md" \

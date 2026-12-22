@@ -31,6 +31,7 @@ Result: fail (2 fail, 1 warn, 2 pass, 1 skipped)
 | Check | Fails, or warns, when | Built on |
 | ----- | --------------------- | -------- |
 | Tests fail first | The test files the change adds or edits all pass on its base too, so they do not show that the change fixes or adds anything. Warns when code changed and no test did | [fails-first](https://github.com/isumitjha/fails-first) |
+| Hidden tests | Acceptance tests sealed with holdout, which only CI can read, fail; or the change replaces the sealed tests themselves. Not run when the base has sealed tests and no result was given | [holdout](https://github.com/isumitjha/holdout) |
 | Clobbered code | The change deletes lines that landed on the base branch after it branched off, usually while merging main. Warns when every such deletion is marked as allowed, for example by an `Allow-Clobber:` trailer, which the change itself can add | [clobbercheck](https://github.com/isumitjha/clobbercheck) |
 | Loosened checks | The change makes CI, lint, type checking, coverage or tests easier to pass; see [the rules](#loosened-checks) | built in |
 | Provenance | A package in a changed lockfile moves to a release with less build provenance than before, or one built by another repository or workflow (warnings only) | [trustgate](https://github.com/isumitjha/trustgate) |
@@ -40,7 +41,7 @@ Result: fail (2 fail, 1 warn, 2 pass, 1 skipped)
 Each check ends as **pass**, **warn**, **fail**, **not run** or **skipped**, with a one-line reason:
 
 - **not run** means the check should have run and could not: changed tests with no test command, a registry that did not answer, a shallow clone, an unreadable plan. It never counts as a pass. The overall result is `fail` if any check failed, else `incomplete` if any did not run, else `warn` or `pass`.
-- **skipped** means it was turned off in the config, or had nothing to check: the plan check without a plan.
+- **skipped** means it was turned off in the config, or had nothing to check: the plan check without a plan, the hidden tests check without sealed tests.
 
 The report comes as text in the log, Markdown for the job summary and the pull request comment, JSON, and SARIF for code scanning.
 
@@ -91,6 +92,7 @@ Replace `<commit-sha>` with the full commit SHA of the release you reviewed, as 
 | `head` | see above | The change |
 | `config` | `.github/cleanbill.toml` | The config, read from the base commit |
 | `plan-json` | none | A plan saved from `terraform show -json` or `tofu show -json`, for the destructive plan check |
+| `holdout-result`, `holdout-passed`, `holdout-failed`, `holdout-skipped` | none | holdout's outputs, for the [hidden tests](#hidden-tests) check |
 | `offline` | `false` | `true` asks no package registry; the provenance check then does not run when a lockfile changed |
 | `comment` | `false` | `true` posts the report as a comment on the pull request, as [below](#pull-request-comment) |
 | `token` | `github.token` | Token for the comment; only the comment step gets it |
@@ -130,6 +132,55 @@ On `pull_request`, GitHub runs the workflow from the pull request. So a pull req
 
 - **Code owners.** Add `/.github/workflows/ @your-org/maintainers` and `/.github/cleanbill.toml @your-org/maintainers` to `.github/CODEOWNERS`, and turn on "Require review from Code Owners" in the default branch's protection rule or ruleset, so that a change to them needs a maintainer's approval.
 - **A required workflow.** The "Require workflows to pass before merging" rule of an organization ruleset runs the workflow from a repository and ref you choose, not from the pull request.
+
+### Hidden tests
+
+[holdout](https://github.com/isumitjha/holdout) keeps acceptance tests in the repository encrypted to a key only CI holds, and its action reports how many passed. Run it in a job of its own and pass its outputs to the job that runs cleanbill:
+
+```yaml
+jobs:
+  holdout:
+    # holdout refuses to run code from forks, which could read the hidden tests.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      result: ${{ steps.holdout.outputs.result }}
+      passed: ${{ steps.holdout.outputs.passed }}
+      failed: ${{ steps.holdout.outputs.failed }}
+      skipped: ${{ steps.holdout.outputs.skipped }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: isumitjha/holdout@<commit-sha> # v0.1.0
+        id: holdout
+        with:
+          folder: tests/acceptance
+          key: ${{ secrets.HOLDOUT_KEY }}
+
+  cleanbill:
+    needs: holdout
+    # Also when holdout failed a test or was skipped, so that the report says so.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: isumitjha/cleanbill@<commit-sha> # v0.1.0
+        with:
+          holdout-result: ${{ needs.holdout.outputs.result }}
+          holdout-passed: ${{ needs.holdout.outputs.passed }}
+          holdout-failed: ${{ needs.holdout.outputs.failed }}
+          holdout-skipped: ${{ needs.holdout.outputs.skipped }}
+```
+
+Keep holdout out of the job that runs cleanbill. holdout runs the pull request's code, such as its `conftest.py`, with the key in the job, and that code could change cleanbill's files before cleanbill runs; in a job of its own it can only change holdout's result, which cleanbill reports as it is given.
+
+The check fails when holdout's result is `failed`, and does not run when it is `error`, or when the base has sealed tests (a `holdout.json`) and no result was given, as on a pull request from a fork. Whatever holdout says, it fails when the change adds or edits a `holdout.json` or `holdout.age`: anyone can encrypt tests of their own to the public key, so sealed tests may change only on the base branch. Like holdout, cleanbill shows only the counts, never which tests failed.
 
 ### Code scanning
 
@@ -225,7 +276,7 @@ trailers = ["Agent-Run", "Co-authored-by: *agent*"]  # a trailer key, or key and
 branches = ["agent/"]         # branch name prefixes
 ```
 
-Each check also takes `enabled = false`. The tests check needs `command`; without it, changed tests are reported as not run.
+Each check also takes `enabled = false`, and so does `[checks.hidden]`, which has no other settings. The tests check needs `command`; without it, changed tests are reported as not run.
 
 ### Agents and people
 
@@ -263,7 +314,7 @@ A settings file the change adds is compared with the file whose settings it take
 
 1. It resolves the base and head, and their merge base. The change is everything from the merge base to the head.
 2. It reads the config from the base commit, and works out whether the author is an agent.
-3. It runs the checks that only read the repository: size, loosened checks, clobbered code, provenance and the plan. Then the tests, which run the change's own code, in temporary git worktrees of the head and the merge base.
+3. It runs the checks that only read the repository: size, loosened checks, clobbered code, provenance, the plan and hidden tests. Then the tests, which run the change's own code, in temporary git worktrees of the head and the merge base.
 4. It writes the report in each format asked for; in GitHub mode also the job summary, the step's outputs and annotations.
 
 A check that crashes is reported as not run, with its error in the log, and the other checks still run.
@@ -299,7 +350,7 @@ cleanbill check --base origin/main --json report.json --markdown report.md --sar
 cleanbill report reports/ --out dashboard.html
 ```
 
-It compares commits, so commit the change first. `--plan-json`, `--offline`, `--author` and `--branch` match the action's inputs; `cleanbill check --help` lists them all.
+It compares commits, so commit the change first. `--plan-json`, `--holdout-result`, `--offline`, `--author` and `--branch` match the action's inputs; `cleanbill check --help` lists them all.
 
 | Exit code | Meaning |
 | --------- | ------- |
@@ -318,7 +369,6 @@ Tests build throwaway repositories with the real `git`, isolated from your git c
 
 ## Roadmap
 
-- Report the result of hidden acceptance tests run by [holdout](https://github.com/isumitjha/holdout)
 - A required-check mode: choose per check whether it blocks merging, and fail when a required check did not run
 - Run in GitLab CI merge request pipelines
 
