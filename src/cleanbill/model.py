@@ -70,6 +70,7 @@ class CheckResult:
 
 TITLES = {
     "tests": "Tests fail first",
+    "hidden": "Hidden tests",
     "clobber": "Clobbered code",
     "loosened": "Loosened checks",
     "provenance": "Provenance",
@@ -100,6 +101,7 @@ class Context:
     plan_json: Path | None = None
     offline: bool = False
     github: bool = False
+    holdout: dict[str, str] = field(default_factory=dict)  # holdout's result and counts
 
 
 @dataclass

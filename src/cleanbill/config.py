@@ -19,6 +19,7 @@ SETTINGS: dict[str, dict[str, Any]] = {
         "timeout": 300,
         "max_files": 50,
     },
+    "hidden": {"enabled": True},
     "clobber": {"enabled": True, "ignore": [], "max_lines": 100_000},
     "loosened": {"enabled": True, "ignore": []},
     "provenance": {

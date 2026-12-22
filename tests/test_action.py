@@ -88,6 +88,10 @@ def test_the_check_step_on_a_pull_request(repo, tmp_path):
         "CLEANBILL_PLAN_JSON": "",
         "CLEANBILL_OFFLINE": "true",
         "CLEANBILL_GROUP_BASE": "",
+        "CLEANBILL_HOLDOUT_RESULT": "failed",
+        "CLEANBILL_HOLDOUT_PASSED": "3",
+        "CLEANBILL_HOLDOUT_FAILED": "1",
+        "CLEANBILL_HOLDOUT_SKIPPED": "",
     }
     result = subprocess.run(
         ["bash", "-e", "-c", scripts()["check"]],
@@ -103,6 +107,7 @@ def test_the_check_step_on_a_pull_request(repo, tmp_path):
     report = json.loads(Path(outputs["json"]).read_text())
     assert (report["head"], report["pull_request"]) == (merge, 5)
     assert check(report, "loosened")["evidence"][0]["rule"] == "ignored-exit-code"
+    assert check(report, "hidden")["why"] == "Hidden tests failed (3 passed, 1 failed)."
     assert Path(outputs["markdown"]).read_text().startswith("## cleanbill: fail")
 
 

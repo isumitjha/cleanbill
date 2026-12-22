@@ -4,6 +4,10 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- A hidden tests check for acceptance tests sealed with holdout: `--holdout-result` with `--holdout-passed`, `--holdout-failed` and `--holdout-skipped` (the action's `holdout-*` inputs) report holdout's result. It fails when the change adds or edits a `holdout.json` or `holdout.age`, and does not run when the base has sealed tests and no result was given.
+
 ## [0.1.0]
 
 ### Added
