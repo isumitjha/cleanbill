@@ -24,16 +24,20 @@ ID = "loosened"
 
 # Added lines in workflows that let a failing step pass, or turn a job or step off.
 CONTINUE_ON_ERROR = re.compile(
-    r"""(?:^|[\s{,-])['"]?continue-on-error['"]?\s*:\s*(?!false\b|['"]false['"])(?:\S|$)"""
+    r"""(?:^|[\s{,-])['"]?(?:continue-on-error|allow_failure)['"]?\s*:\s*(?!false\b|['"]false['"])(?:\S|$)"""
 )
 DISABLED = re.compile(
-    r"^\s*-?\s*if\s*:\s*(?:false|0|\$\{\{\s*false\s*\}\}|['\"]false['\"])\s*(?:#.*)?$"
+    r"^\s*-?\s*(?:if\s*:\s*(?:false|0|\$\{\{\s*false\s*\}\}|['\"]false['\"])|when\s*:\s*never)"
+    r"\s*(?:#.*)?$"
 )
 IGNORED_EXIT = re.compile(r"\|\|\s*(?:true|:|exit\s+0)(?:\s|$|[;)'\"])|\bset\s+\+e\b")
 # On a line that runs a check, any `||` fallback that does not fail itself, such as `|| echo`.
 FALLBACK = re.compile(r"\|\|(?!\s*(?:exit\s+[1-9]|false\b|return\s+[1-9]|[({]|\\?\s*$))")
 # Skip markers that fails-first's rules miss, such as `@mark.skip` after `from pytest import mark`.
 MARK_SKIP = re.compile(r"\bmark\s*\.\s*(?:skip|skipif|xfail)\b")
+# GitLab CI: a job that only runs when someone starts it, and a job that runs cleanbill.
+WHEN_MANUAL = re.compile(r"^\s*-?\s*when\s*:\s*['\"]?manual\b")
+RUNS_CLEANBILL = re.compile(r"\bcleanbill\b")
 # A workflow step that runs the cleanbill action.
 CLEANBILL_STEP = re.compile(
     r"""^\s*(?:-\s+)?['"]?uses['"]?\s*:\s*['"]?[\w.-]+/cleanbill(?:/[^@\s'"]*)?@""", re.IGNORECASE
@@ -502,6 +506,8 @@ def kind(path: str) -> str:
         "action.yaml",
     ):
         return "workflow"
+    if name == ".gitlab-ci.yml" or name.endswith(".gitlab-ci.yml"):
+        return "workflow"
     if name == ".pre-commit-config.yaml":
         return "pre-commit"
     if re.fullmatch(r"\.?codecov\.ya?ml", name):
@@ -610,6 +616,8 @@ def run(ctx: Context) -> CheckResult:
     for change in changes:
         removed, added = diffs[change.path]
         line_rules(change, kind(change.path), removed, added, workflow_added, add)
+        if is_gitlab(change.path):
+            manual_checks(ctx, change, unmatched(added, removed), add)
         if parse := parser_for(change.path, ctx.config.path):
             compare_settings(ctx, change, parse, add)
         if CODE.search(change.path):
@@ -881,25 +889,72 @@ def steps(text: str | None) -> list[tuple[int, str]]:
     return found
 
 
+def is_gitlab(path: str) -> bool:
+    name = PurePosixPath(path).name
+    return name == ".gitlab-ci.yml" or name.endswith(".gitlab-ci.yml")
+
+
+def jobs(text: str | None) -> list[tuple[int, list[str]]]:
+    """(line, lines) of each top-level entry of a GitLab CI file, such as a job."""
+    found: list[tuple[int, list[str]]] = []
+    for number, line in enumerate((text or "").splitlines(), 1):
+        if line.strip() and not line.startswith((" ", "\t", "#")):
+            found.append((number, [line]))
+        elif found:
+            found[-1][1].append(line)
+    return found
+
+
+def gitlab_jobs(text: str | None) -> list[tuple[int, str]]:
+    """(line, text) of each GitLab CI job that runs cleanbill, without comments, blank lines or
+    indentation."""
+    found = []
+    for number, lines in jobs(text):
+        kept = [row.strip() for row in lines if row.strip() and not is_comment(row)]
+        if any(RUNS_CLEANBILL.search(row) for row in kept):
+            found.append((number, "\n".join(kept)))
+    return found
+
+
+def manual_checks(ctx: Context, change: Change, added: list[tuple[int, str]], add: Add) -> None:
+    """`when: manual` added to a GitLab CI job that runs a check: it no longer runs by itself."""
+    data = git.read(ctx.repo, ctx.head, change.path)
+    if data is None:
+        return
+    for start, lines in jobs(data.decode(errors="replace")):
+        end = start + len(lines)
+        if not any(CHECK_COMMAND.search(row) for row in lines if not is_comment(row)):
+            continue
+        for number, text in added:
+            if start <= number < end and WHEN_MANUAL.search(text):
+                message = "Job that runs a check only runs when started by hand: {}"
+                add("disabled-job", "fail", change.path, number, message, short(lines[0]))
+
+
+def noun(path: str) -> str:
+    return "Job" if is_gitlab(path) else "Step"
+
+
 def wiring(ctx: Context, workflows: list[Change], add: Add) -> None:
-    """A change to the steps that run cleanbill itself: on pull_request the workflow comes from
-    the pull request, so changing those steps or their inputs, or removing them, changes what
-    checks the change. Steps that only moved between workflow files are left out."""
+    """A change to the steps that run cleanbill itself, or GitLab CI jobs: the pipeline comes from
+    the change, so changing those steps or their inputs, or removing them, changes what checks
+    the change. Steps that only moved between workflow files are left out."""
     before: Counter[str] = Counter()
     after: Counter[str] = Counter()
     where: dict[str, tuple[str, int]] = {}
     for change in workflows:
         old = None if change.status == "A" else git.read(ctx.repo, ctx.merge_base, change.old)
         new = git.read(ctx.repo, ctx.head, change.path)
-        for _, block in steps(old.decode(errors="replace") if old is not None else None):
+        find = gitlab_jobs if is_gitlab(change.path) else steps
+        for _, block in find(old.decode(errors="replace") if old is not None else None):
             before[block] += 1
             where.setdefault(block, (change.old, 0))
-        for number, block in steps(new.decode(errors="replace") if new is not None else None):
+        for number, block in find(new.decode(errors="replace") if new is not None else None):
             after[block] += 1
             where[block] = (change.path, number)
     for block in after - before:
         path, number = where[block]
-        message = "Step that runs cleanbill added or changed: {}"
+        message = f"{noun(path)} that runs cleanbill added or changed: {{}}"
         add(
             "cleanbill-step-changed",
             "fail",
@@ -910,7 +965,7 @@ def wiring(ctx: Context, workflows: list[Change], add: Add) -> None:
         )
     for block in before - after:
         path, _ = where[block]
-        message = "Step that runs cleanbill removed or changed: {}"
+        message = f"{noun(path)} that runs cleanbill removed or changed: {{}}"
         add("cleanbill-step-changed", "fail", path, 0, message, short(block.replace("\n", "; ")))
 
 
