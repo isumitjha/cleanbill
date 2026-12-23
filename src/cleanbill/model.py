@@ -62,6 +62,20 @@ class CheckResult:
     why: Text
     evidence: list[Evidence] = field(default_factory=list)
     metrics: dict[str, int] = field(default_factory=dict)
+    severity: str = "advisory"
+
+    @property
+    def blocking(self) -> bool:
+        """Whether this result stops the change: a required check that failed or did not run, or
+        a strict one that also warned."""
+        if self.severity == "advisory":
+            return False
+        stops = (
+            (Status.FAIL, Status.NOT_RUN, Status.WARN)
+            if self.severity == "strict"
+            else (Status.FAIL, Status.NOT_RUN)
+        )
+        return self.status in stops
 
     @property
     def title(self) -> str:
@@ -116,6 +130,10 @@ class Report:
     checks: list[CheckResult]
     repository: str | None = None
     pull_request: int | None = None
+
+    @property
+    def blocked(self) -> list[CheckResult]:
+        return [check for check in self.checks if check.blocking]
 
     @property
     def counts(self) -> dict[str, int]:

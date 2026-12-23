@@ -98,7 +98,15 @@ def test_github_mode(repo, github, tmp_path, capsys):
     assert report["author"]["kind"] == "agent"
     assert report["author"]["branch"] == "agent/fix"
     outputs = github["output"].read_text().splitlines()
-    assert outputs == ["result=fail", "pass=4", "warn=0", "fail=1", "not-run=0", "skipped=2"]
+    assert outputs == [
+        "result=fail",
+        "blocked=0",
+        "pass=4",
+        "warn=0",
+        "fail=1",
+        "not-run=0",
+        "skipped=2",
+    ]
     assert github["summary"].read_text().startswith("## cleanbill: fail")
     out = capsys.readouterr().out
     annotation = next(line for line in out.splitlines() if line.startswith("::error "))

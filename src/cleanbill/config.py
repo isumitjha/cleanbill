@@ -38,6 +38,11 @@ SETTINGS: dict[str, dict[str, Any]] = {
     "shape": {"enabled": True, "max_files": 50, "max_lines": 1000},
 }
 AGENT_RULES = ("logins", "trailers", "branches")
+# advisory: only reported; required: blocks when the check fails or does not run; strict: also
+# when it warns.
+SEVERITIES = ("advisory", "required", "strict")
+for settings in SETTINGS.values():
+    settings["severity"] = SEVERITIES
 
 
 class ConfigError(Exception):
@@ -119,6 +124,9 @@ def parse(text: str, source: str, path: str = PATH) -> Config:
             else default_value(default)
             for key, default in settings.items()
         }
+        if checks[check]["severity"] != "advisory" and not checks[check]["enabled"]:
+            severity = checks[check]["severity"]
+            raise ConfigError(f"{source}: checks.{check}: a {severity} check cannot be turned off")
     agents = data.get("agents", {})
     if not isinstance(agents, dict):
         raise ConfigError(f"{source}: agents must be a table")
