@@ -114,23 +114,56 @@ def run_one(name: str, runner: Callable[[Context], CheckResult], ctx: Context) -
         return CheckResult(name, Status.NOT_RUN, why)
 
 
+def origin(args: argparse.Namespace) -> tuple[str, str, str, str | None, int | None]:
+    """(base, author, branch, repository, pull request number): the options, filled in from the
+    GitHub event or from GitLab's merge request variables."""
+    if args.github:
+        pull = event().get("pull_request")
+        pull = pull if isinstance(pull, dict) else {}
+        login = str((pull.get("user") or {}).get("login") or "")
+        number = pull.get("number")
+        return (
+            args.base,
+            args.author or login,
+            args.branch or os.environ.get("GITHUB_HEAD_REF", ""),
+            os.environ.get("GITHUB_REPOSITORY"),
+            number if isinstance(number, int) else args.pull_request,
+        )
+    if args.gitlab:
+        env = os.environ
+        # In a merged results pipeline the head is the merge, and the target's commit is its
+        # first parent; otherwise the head is the source branch and the base its merge base.
+        base = env.get("CI_MERGE_REQUEST_TARGET_BRANCH_SHA") or env.get(
+            "CI_MERGE_REQUEST_DIFF_BASE_SHA", ""
+        )
+        iid = env.get("CI_MERGE_REQUEST_IID", "")
+        return (
+            args.base or base,
+            args.author or env.get("GITLAB_USER_LOGIN", ""),
+            args.branch or env.get("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", ""),
+            env.get("CI_PROJECT_PATH"),
+            int(iid) if iid.isdigit() else args.pull_request,
+        )
+    return args.base, args.author, args.branch, None, args.pull_request
+
+
 def check(args: argparse.Namespace) -> int:
     if args.github and os.environ.get("GITHUB_EVENT_NAME") == "pull_request_target":
         raise Failure(
             "refusing to run on pull_request_target, where the pull request's code would run "
             "with the repository's secrets and a token that can write; use pull_request"
         )
-    payload = event() if args.github else {}
-    pull = payload.get("pull_request")
-    pull = pull if isinstance(pull, dict) else {}
+    base_ref, login, branch, repository, number = origin(args)
+    if not base_ref:
+        raise Failure(
+            "give --base; with --gitlab it comes from the merge request pipeline's variables"
+        )
     repo = git.top(Path.cwd())
     os.chdir(repo)  # the vendored tools work in the current folder
-    base = git.commit(repo, args.base)
+    base = git.commit(repo, base_ref)
     head = git.commit(repo, args.head)
     merge_base = git.merge_base(repo, base, head)
     config = load_config(repo, base, args.config)
-    login = args.author or str((pull.get("user") or {}).get("login") or "")
-    branch = args.branch or (os.environ.get("GITHUB_HEAD_REF", "") if args.github else "")
     found = agents.trailers(repo, merge_base, head) if config.agents.trailers else []
     author = agents.classify(config.agents, login, branch, found)
     plan_json = Path(args.plan_json).resolve() if args.plan_json else None
@@ -155,7 +188,6 @@ def check(args: argparse.Namespace) -> int:
         flush=True,
     )
     results = [run_check(name, runner, ctx) for name, runner in RUNNERS]
-    number = pull.get("number")
     report = Report(
         version=package_version(),
         created=datetime.now(UTC).isoformat(timespec="seconds"),
@@ -165,12 +197,13 @@ def check(args: argparse.Namespace) -> int:
         config=config.source,
         author=author,
         checks=results,
-        repository=os.environ.get("GITHUB_REPOSITORY") if args.github else None,
-        pull_request=number if isinstance(number, int) else args.pull_request,
+        repository=repository,
+        pull_request=number,
     )
     write(args.json, json.dumps(render.as_json(report), indent=2) + "\n")
     write(args.markdown, render.markdown(report))
     write(args.sarif, json.dumps(render.sarif(report), indent=2) + "\n")
+    write(args.codequality, json.dumps(render.codequality(report), indent=2) + "\n")
     if args.github:
         github(report)
     print()
@@ -319,7 +352,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=package_version())
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     checker = commands.add_parser("check", help="check a change and write the report")
-    checker.add_argument("--base", required=True, help="the branch or commit the change is for")
+    checker.add_argument(
+        "--base",
+        default="",
+        help="the branch or commit the change is for (with --gitlab: from the pipeline)",
+    )
     checker.add_argument(
         "--head", default="HEAD", help="the commit with the change (default: HEAD)"
     )
@@ -373,9 +410,21 @@ def main(argv: list[str] | None = None) -> int:
     checker.add_argument("--markdown", metavar="FILE", help="write the report as Markdown")
     checker.add_argument("--sarif", metavar="FILE", help="write the findings as SARIF")
     checker.add_argument(
+        "--codequality",
+        metavar="FILE",
+        help="write the findings as a GitLab Code Quality report",
+    )
+    ci = checker.add_mutually_exclusive_group()
+    ci.add_argument(
         "--github",
         action="store_true",
         help="read the event, and write annotations, step outputs and the job summary",
+    )
+    ci.add_argument(
+        "--gitlab",
+        action="store_true",
+        help="in a GitLab merge request pipeline: read the base, author, branch and merge "
+        "request from its variables",
     )
     commenter = commands.add_parser(
         "comment",

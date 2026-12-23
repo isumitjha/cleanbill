@@ -1,6 +1,7 @@
 """The report as text for the log, Markdown for the pull request and job summary, JSON, and SARIF
 for code scanning."""
 
+import hashlib
 import re
 from typing import Any
 from urllib.parse import quote
@@ -236,3 +237,26 @@ def sarif(report: Report) -> dict[str, Any]:
             }
         ],
     }
+
+
+def codequality(report: Report) -> list[dict[str, Any]]:
+    """GitLab's Code Quality report: each failure and warning in a file, which the merge request
+    shows next to the diff."""
+    found = []
+    for check in ordered(report.checks):
+        for item in check.evidence:
+            if item.level == "note" or not item.path:
+                continue
+            rule = f"{check.id}/{item.rule}" if item.rule else check.id
+            message = item.text.render()
+            key = "\0".join((rule, item.path, str(item.line), message))
+            found.append(
+                {
+                    "description": f"{check.title}: {message}",
+                    "check_name": rule,
+                    "fingerprint": hashlib.sha256(key.encode()).hexdigest(),
+                    "severity": "major" if item.level == "fail" else "minor",
+                    "location": {"path": item.path, "lines": {"begin": max(item.line, 1)}},
+                }
+            )
+    return found

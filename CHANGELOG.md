@@ -6,6 +6,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- GitLab CI: `--gitlab` reads the base, author, branch and merge request from a merge request pipeline's variables, and `--codequality` writes a GitLab Code Quality report. Loosened checks read `.gitlab-ci.yml`: `allow_failure` set to `true` or to `exit_codes`, `when: never`, `when: manual` in a job that runs a check, ignored exit codes, removed check commands, and changes to the job that runs cleanbill.
 - A `severity` for each check: `advisory` (the default) is only reported, `required` fails the step when the check fails or does not run, and `strict` also when it warns. The report, its JSON (`blocked`, and `severity` per check) and the action's `blocked` output say what blocked the change; the comment and the artifact are still posted. A required check cannot be turned off, and lowering a severity in the change is a loosened check.
 - A hidden tests check for acceptance tests sealed with holdout: `--holdout-result` with `--holdout-passed`, `--holdout-failed` and `--holdout-skipped` (the action's `holdout-*` inputs) report holdout's result. It fails when the change adds or edits a `holdout.json` or `holdout.age`, and does not run when the base has sealed tests and no result was given.
 

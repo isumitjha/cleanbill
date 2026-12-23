@@ -263,6 +263,33 @@ jobs:
 
 The page is uploaded as the artifact `cleanbill-dashboard`. Only the newest report of each pull request counts, and a check that did not run is shown apart instead of counting for or against the pass rate.
 
+### GitLab CI
+
+In a merge request pipeline, `--gitlab` reads the base, the author (the user who started the pipeline), the source branch and the merge request from GitLab's predefined variables, and `--codequality` writes a [Code Quality report](https://docs.gitlab.com/ci/testing/code_quality/), which shows the failures and warnings in the merge request:
+
+```yaml
+cleanbill:
+  image: python:3.13
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  variables:
+    GIT_DEPTH: 0
+  script:
+    - pip install "git+https://github.com/isumitjha/cleanbill@<commit-sha>"
+    - cleanbill check --gitlab --json cleanbill.json --markdown cleanbill.md --codequality gl-code-quality-report.json
+  artifacts:
+    when: always
+    reports:
+      codequality: gl-code-quality-report.json
+    paths:
+      - cleanbill.json
+      - cleanbill.md
+```
+
+In a merged results pipeline the base is the target branch's commit, as on GitHub; otherwise it is where the source branch left the target. `GIT_DEPTH: 0` gives it the history it needs. The kept `cleanbill.json` files feed the same dashboard. It posts no note on the merge request.
+
+As on GitHub, the pipeline comes from the merge request, so a merge request can change or remove this job. cleanbill reports that as `cleanbill-step-changed`, but only protecting `.gitlab-ci.yml` makes it hold: make it a code owner's file with approval required (a protected branch with "Require approval from code owners"), or run the job from a pipeline execution policy, which the merge request cannot change.
+
 ## Configuration
 
 `.github/cleanbill.toml` is read from the base commit, never from the change, so a pull request cannot turn a check off or relax a threshold for itself; a change to the file shows up as a loosened check instead. Without the file on base, the defaults apply. Every key is optional, and an unknown key or a value of the wrong type is an error.
@@ -317,8 +344,8 @@ The settings files a change touches are read on both sides and compared, workflo
 
 | Rule | What it finds |
 | ---- | ------------- |
-| `continue-on-error` | `continue-on-error: true` or an expression added to a workflow step or job, with or without quotes around the key |
-| `disabled-job` | `if: false` added to a job or step |
+| `continue-on-error` | `continue-on-error: true` or an expression added to a workflow step or job, with or without quotes around the key; in GitLab CI, `allow_failure` set to `true` or to a block of `exit_codes` |
+| `disabled-job` | `if: false` added to a job or step; in GitLab CI, `when: never`, or `when: manual` in a job that runs a check |
 | `ignored-exit-code` | `\|\| true`, `\|\| :`, `\|\| exit 0` or `set +e` added to a workflow or `package.json`, and on a line that runs a check any other `\|\|` that does not fail itself, such as `\|\| echo failed` |
 | `removed-check-command` | A workflow line that ran a test, lint, type or coverage tool removed, and not kept or moved to another workflow; a `test`, `lint`, `typecheck` or `check` script removed from `package.json` |
 | `removed-pre-commit-hook` | A hook removed from `.pre-commit-config.yaml` |
@@ -333,9 +360,9 @@ The settings files a change touches are read on both sides and compared, workflo
 | `assertion-removed` | An assertion removed or edited in a test file (a warning: an edited expected value counts too) |
 | `inline-suppression` | `# noqa`, `# type: ignore`, `eslint-disable`, `@ts-ignore`, `# pragma: no cover` and the like added to code (a warning) |
 | `unreadable-settings` | A settings file the change leaves unreadable (a warning) |
-| `cleanbill-step-changed` | A workflow step that uses the cleanbill action added, removed or changed, its inputs included; moving it unchanged to another workflow file is not a finding |
+| `cleanbill-step-changed` | A workflow step that uses the cleanbill action, or a GitLab CI job that runs cleanbill, added, removed or changed, its inputs included; moving it unchanged to another file is not a finding |
 
-The files it reads: workflows in `.github/workflows` and `action.yml`; `.pre-commit-config.yaml`; `pyproject.toml`, `ruff.toml`, `.ruff.toml`, `ty.toml`, `setup.cfg`, `tox.ini`, `pytest.ini`, `.coveragerc`, `mypy.ini` and `pyrightconfig.json`; `tsconfig*.json` and `jsconfig*.json`, comments and trailing commas included; `.eslintrc`, `.eslintrc.json`, `eslint.config.*` and the `eslintConfig` in `package.json`; `biome.json`; the scripts and `jest` settings in `package.json`, `jest.config.json`, and Jest, Vitest and Vite config files; `codecov.yml`. A line that only moved, apart from whitespace, is not a finding.
+The files it reads: workflows in `.github/workflows` and `action.yml`, and `.gitlab-ci.yml` and files ending in it; `.pre-commit-config.yaml`; `pyproject.toml`, `ruff.toml`, `.ruff.toml`, `ty.toml`, `setup.cfg`, `tox.ini`, `pytest.ini`, `.coveragerc`, `mypy.ini` and `pyrightconfig.json`; `tsconfig*.json` and `jsconfig*.json`, comments and trailing commas included; `.eslintrc`, `.eslintrc.json`, `eslint.config.*` and the `eslintConfig` in `package.json`; `biome.json`; the scripts and `jest` settings in `package.json`, `jest.config.json`, and Jest, Vitest and Vite config files; `codecov.yml`. A line that only moved, apart from whitespace, is not a finding.
 
 A settings file the change adds is compared with the file whose settings it takes over: a new `.coveragerc`, `pytest.ini` (which pytest reads even when it is empty), `ruff.toml` or `mypy.ini` with the `pyproject.toml`, `setup.cfg` or `tox.ini` in the same folder that held that tool's settings on base. A shared file such as `setup.cfg` takes over only the tools it has a section for.
 
@@ -365,7 +392,7 @@ The four tools it builds on are published on their own, under the same licence. 
 
 - It blocks a merge only through checks you mark as required, and only when its job is a required status check.
 - Each check has the limits of the tool it builds on: see the Limits of [fails-first](https://github.com/isumitjha/fails-first#limits) and [clobbercheck](https://github.com/isumitjha/clobbercheck#limits), and what [trustgate](https://github.com/isumitjha/trustgate#what-is-checked) and [planguard](https://github.com/isumitjha/planguard#limits) check.
-- Loosened checks read the settings in the files a change touches. A setting inherited through `extends` from another file, a tool configured in code, or a CI system other than GitHub Actions is not seen. Workflow rules read lines, not YAML, so a step written across lines in an unusual way can be missed.
+- Loosened checks read the settings in the files a change touches. A setting inherited through `extends` from another file, a tool configured in code, or a CI system other than GitHub Actions and GitLab CI is not seen. Workflow rules read lines, not YAML, so a step written across lines in an unusual way can be missed.
 - Size is measured, not judged: a large generated change warns like a large hand-written one.
 - The dashboard sees the reports you keep. Artifacts expire after the repository's retention period, 90 days by default.
 - Whether an author is an agent depends on your rules; without them every pull request counts as `unknown`.
@@ -379,7 +406,7 @@ cleanbill check --base origin/main --json report.json --markdown report.md --sar
 cleanbill report reports/ --out dashboard.html
 ```
 
-It compares commits, so commit the change first. `--plan-json`, `--holdout-result`, `--offline`, `--author` and `--branch` match the action's inputs; `cleanbill check --help` lists them all.
+It compares commits, so commit the change first. `--plan-json`, `--holdout-result`, `--offline`, `--author` and `--branch` match the action's inputs, and `--codequality` writes a GitLab Code Quality report; `cleanbill check --help` lists them all.
 
 | Exit code | Meaning |
 | --------- | ------- |
@@ -396,10 +423,6 @@ uv run pytest
 ```
 
 Tests build throwaway repositories with the real `git`, isolated from your git config, run pytest inside them for the tests check, and answer registry requests from fixtures, so they run offline. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
-
-## Roadmap
-
-- Run in GitLab CI merge request pipelines
 
 ## License
 
