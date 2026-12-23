@@ -4,6 +4,8 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.2.0]
+
 ### Added
 
 - GitLab CI: `--gitlab` reads the base, author, branch and merge request from a merge request pipeline's variables, and `--codequality` writes a GitLab Code Quality report. Loosened checks read `.gitlab-ci.yml`: `allow_failure` set to `true` or to `exit_codes`, `when: never`, `when: manual` in a job that runs a check, ignored exit codes, removed check commands, and changes to the job that runs cleanbill.
